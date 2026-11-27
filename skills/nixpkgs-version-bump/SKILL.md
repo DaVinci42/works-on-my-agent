@@ -11,8 +11,8 @@ description: >-
 
 1. **Default to the latest version**: Run `nix-update --commit <pkg>` without `--version` unless a specific version is requested.
 2. **Require explicit authorization for remote GitHub actions (`git push`, `gh pr create`, `gh workflow run`)**: Prevent wrong-account mistakes and unintended CI runs—output the prepared PR body and `gh auth status` + push + `gh pr create --draft` (and optional `gh workflow run review.yml`) commands first; never execute push, PR creation, or `nixpkgs-review-gha` workflow dispatch unless the user explicitly authorizes it.
-3. **Single commit with full rationale & disclosure**: Squash update and fixups into one `<pkg>: <old> -> <new>` commit **before** `nixpkgs-review rev HEAD`. Because Nixpkgs merges without squashing PR descriptions into commits, include `Fix: <log-url>` (when fixing a bot failure), `Changelog:` / `Diff:` links, any non-trivial fix/skip rationale (so it appears in `git blame`), and `Assisted-by: <Tool> (<Model>)` trailer (no emojis) directly in the commit message—not only in the PR body.
-4. **Preserve PR template verbatim**: Prepend `Resolves #<ISSUE>` (and `Fix: <log-url>` when fixing a bot failure) above `.github/PULL_REQUEST_TEMPLATE.md` without removing HTML comments or sections; check `[x]` only for verified items.
+3. **Single commit & Nixpkgs AI policy compliance**: Squash update and fixups into one `<pkg>: <old> -> <new>` commit **before** `nixpkgs-review rev HEAD`. Per `CONTRIBUTING.md#automationai-policy`, agents may only generate the commit subject and trailers (`Fix: <log-url>`, `Changelog:`, `Diff:`, `Assisted-by:`)—**never write LLM-generated prose into commit message bodies or PR descriptions**. When non-trivial build/test fixes or skipped tests need explanation (so `git blame` retains context), present the factual points in chat and ask the user for their own wording before including prose. Add `Assisted-by: <Tool> (<Model-with-version>)` (no emojis; never `Co-authored-by:`) whenever LLM output contributed to the commit (pure `nix-update` bumps without LLM edits are exempt).
+4. **Preserve PR template verbatim**: Prepend `Resolves #<ISSUE>` (and `Fix: <log-url>` when fixing a bot failure), `Changelog:` / `Diff:` links, and only user-authored notes above `.github/PULL_REQUEST_TEMPLATE.md` without removing HTML comments or sections; check `[x]` only for verified items (leave `Follows the [automation/AI policy]` unchecked unless no LLM prose is included and the user has reviewed the diff).
 5. **Respect package platforms & never run `x86_64-darwin`**: Inspect `meta.platforms` / `meta.badPlatforms` via `lib.meta.availableOn`, skip local builds if unsupported on the host, and **always set `x86_64-darwin=no`** when preparing or dispatching `nixpkgs-review-gha`.
 
 ## Workflow
@@ -75,7 +75,7 @@ If `nix-update`, source fetching, or `checkPhase` fails:
 
 ### 4. Squash Commit & Run `nixpkgs-review`
 
-If `nix-update --commit` failed before committing, run `nix-update --commit --version=skip "<pkg>"` (or `git commit`), then `--amend` so `git log upstream/master..HEAD` has exactly one commit. Put `Fix: <nixpkgs-update-log-url>` (if applicable) and concise rationale for any build/test fixes or skipped tests into the commit message body alongside the PR description so `git blame` retains the context:
+If `nix-update --commit` failed before committing, run `nix-update --commit --version=skip "<pkg>"` (or `git commit`), then `--amend` so `git log upstream/master..HEAD` has exactly one commit. Include only the subject and trailers (`Fix:`, `Changelog:`, `Diff:`, and `Assisted-by:` when LLM edits were made); never put LLM-generated prose in the commit body—only include user-authored notes if the user provides them:
 
 ```bash
 git add -u
@@ -87,9 +87,9 @@ Fix: <nixpkgs-update-log-url-if-applicable>
 Changelog: <changelog-url>
 Diff: https://github.com/<owner>/<repo>/compare/<old-tag>...<new-tag>
 
-<concise rationale for any build/sandbox test fixes or skipped tests>
+<user-authored notes for any build/sandbox test fixes or skipped tests, only if provided by user>
 
-Assisted-by: <Tool> (<Model>)
+Assisted-by: <Tool> (<Model-with-version>)  # include only when LLM edits contributed
 EOF
 )"
 nixpkgs-review rev HEAD --no-shell
@@ -98,7 +98,7 @@ nixpkgs-review rev HEAD --no-shell
 ### 5. Prepare PR Material (Never Push or Create PR Automatically)
 
 1. Read `.github/PULL_REQUEST_TEMPLATE.md` verbatim from the local checkout.
-2. Prepend `Resolves #<ISSUE>`, `Fix: <nixpkgs-update-log-url>` (if applicable), `Changelog:` / `Diff:`, concise fix notes, and `Assisted-by: <Tool> (<Model>)`; check `[x]` only for completed checks.
+2. Prepend `Resolves #<ISSUE>`, `Fix: <nixpkgs-update-log-url>` (if applicable), `Changelog:` / `Diff:`, and only user-authored notes (never LLM-generated prose; if non-trivial fixes exist, summarize the facts in chat and ask the user for their own wording). Disclose any covered automation in the PR description separately from commit trailers if applicable, and check `[x]` only for completed checks (Draft PRs may defer full self-review until marked ready, per `CONTRIBUTING.md#automationai-policy`).
 3. Write to `"${TMPDIR:-/tmp}/nixpkgs-pr-<pkg>.md"`, display the body, run `gh auth status`, and output the commands for the user:
 
 ```bash
