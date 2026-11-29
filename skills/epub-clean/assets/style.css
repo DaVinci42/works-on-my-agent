@@ -1,0 +1,128 @@
+@charset "utf-8";
+
+body {
+  font-size: 1em;
+  margin: 0 0.6em;
+  text-align: left;
+}
+
+h1 {
+  font-size: 1.4em;
+  font-weight: bold;
+  text-align: left;
+  margin: 1.2em 0 0.8em;
+}
+
+h2 {
+  font-size: 1.2em;
+  font-weight: bold;
+  text-align: left;
+  margin: 1.1em 0 0.65em;
+}
+
+h3 {
+  font-size: 1.08em;
+  font-weight: bold;
+  text-align: left;
+  margin: 1em 0 0.55em;
+}
+
+h4 {
+  font-size: 1em;
+  font-weight: bold;
+  text-align: left;
+  margin: 0.9em 0 0.45em;
+}
+
+p {
+  text-align: left;
+  margin: 0;
+}
+
+.p-flat {
+  text-align: left;
+  margin: 0;
+}
+
+.note {
+  border-left: 3px solid #999999;
+  padding-left: 0.9em;
+  margin: 0.55em 0 0.75em 0;
+  text-align: left;
+}
+
+.note-p {
+  font-size: 0.85em;
+  margin: 0;
+  text-align: left;
+}
+
+.noteref {
+  font-size: 0.75em;
+}
+
+sup {
+  font-size: 0.75em;
+}
+
+sub {
+  font-size: 0.75em;
+}
+
+blockquote {
+  border-left: 3px solid #999999;
+  padding-left: 0.9em;
+  margin: 0.55em 0 0.75em 0;
+  text-align: left;
+}
+
+ul {
+  text-align: left;
+  margin: 0.6em 0;
+  padding-left: 1.6em;
+}
+
+ol {
+  text-align: left;
+  margin: 0.6em 0;
+  padding-left: 1.6em;
+}
+
+li {
+  text-align: left;
+  margin: 0.3em 0;
+}
+
+.scenebreak {
+  text-align: center;
+  margin: 1.1em 0;
+}
+
+.signature {
+  text-align: left;
+  margin: 0.6em 0;
+}
+
+.cover-c {
+  text-align: center;
+  margin: 0;
+}
+
+hr {
+  border: none;
+  border-top: 1px solid #999999;
+  margin: 1.2em 0;
+}
+
+a {
+  text-decoration: none;
+}
+
+/* Standard EPUB engines only (Apple Books / Kindle).
+ * Placed at end of stylesheet: WeRead ignores descendant selectors,
+ * so WeRead keeps p { margin: 0 } while Apple Books and Kindle get
+ * zero first-line indent and 0.6em paragraph spacing. */
+body p {
+  text-indent: 0;
+  margin-bottom: 0.6em;
+}
