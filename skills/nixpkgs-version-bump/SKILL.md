@@ -9,20 +9,20 @@ description: >-
 
 ## Core Rules
 
-1. **Default to the latest version**: Run `nix-update --commit <pkg>` without `--version` unless a specific version is requested.
-2. **Require explicit authorization for remote GitHub actions (`git push`, `gh pr create`, `gh workflow run`)**: Prevent wrong-account mistakes and unintended CI runs—output the prepared PR body and `gh auth status` + push + `gh pr create --draft` (and optional `gh workflow run review.yml`) commands first; never execute push, PR creation, or `nixpkgs-review-gha` workflow dispatch unless the user explicitly authorizes it.
-3. **Single commit & Nixpkgs AI policy compliance**: Squash update and fixups into one `<pkg>: <old> -> <new>` commit **before** `nixpkgs-review rev HEAD`. Per `CONTRIBUTING.md#automationai-policy`, agents may only generate the commit subject and trailers (`Fix: <log-url>`, `Changelog:`, `Diff:`, `Assisted-by:`)—**never write LLM-generated prose into commit message bodies or PR descriptions**. When non-trivial build/test fixes or skipped tests need explanation (so `git blame` retains context), present the factual points in chat and ask the user for their own wording before including prose. Add `Assisted-by: <Tool> (<Model-with-version>)` (no emojis; never `Co-authored-by:`) whenever LLM output contributed to the commit (pure `nix-update` bumps without LLM edits are exempt).
-4. **Preserve PR template verbatim**: Prepend `Resolves #<ISSUE>` (and `Fix: <log-url>` when fixing a bot failure), `Changelog:` / `Diff:` links, and only user-authored notes above `.github/PULL_REQUEST_TEMPLATE.md` without removing HTML comments or sections; check `[x]` only for verified items (leave `Follows the [automation/AI policy]` unchecked unless no LLM prose is included and the user has reviewed the diff).
-5. **Respect package platforms & never run `x86_64-darwin`**: Inspect `meta.platforms` / `meta.badPlatforms` via `lib.meta.availableOn`, skip local builds if unsupported on the host, and **always set `x86_64-darwin=no`** when preparing or dispatching `nixpkgs-review-gha`.
+1. **Default to latest**: Run `nix-update --commit <pkg>` without `--version` unless a specific version is requested.
+2. **Gate remote GitHub actions**: Never run `git push`, `gh pr create`, `gh pr ready`, or `gh workflow run` without explicit user authorization; print the prepared PR body, `gh auth status`, and commands first.
+3. **Single commit & AI policy**: Squash into one `<pkg>: <old> -> <new>` commit before `nixpkgs-review rev HEAD`. Per `CONTRIBUTING.md#automationai-policy`, only generate the subject, trailers (`Fix:`, `Changelog:`, `Diff:`, `Assisted-by:`), and factual verification lists—**never write LLM prose into commits or PR descriptions** (ask the user for their own wording when non-trivial fixes need explanation). Add `Assisted-by: <Tool> (<Model-with-version>)` (no emojis, never `Co-authored-by:`) when LLM edits contributed (pure `nix-update` bumps are exempt).
+4. **Preserve PR template verbatim**: Keep all HTML comments and sections of `.github/PULL_REQUEST_TEMPLATE.md`; check `[x]` only for verified items, and leave `Follows the [automation/AI policy]` unchecked until the user reviews the diff.
+5. **Respect platforms & exclude `x86_64-darwin`**: Check `lib.meta.availableOn`, skip local builds if unsupported on the host, and **always set `x86_64-darwin=no`** in `nixpkgs-review-gha`.
 
 ## Workflow
 
-### 1. Pre-check Issue, Duplicate PRs, Bot Logs & Supported Platforms (Run in Parallel)
+### 1. Pre-check (Run in Parallel)
 
-1. **Issue**: `gh issue view <ISSUE> -R NixOS/nixpkgs` (fallback to `fetch` if `gh` is unavailable).
-2. **Duplicate open PRs**: `gh pr list -R NixOS/nixpkgs --state open --search "<pkg>: in:title"`. Stop and report if an open PR already updates `<pkg>`.
-3. **Bot logs**: Fetch `https://nixpkgs-update-logs.nixos.org/<pkg>/` and read the **last** log entry to inspect prior `nixpkgs-update` failure causes.
-4. **Supported platforms**: Evaluate candidate CI platforms (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`) so local builds and remote `nixpkgs-review-gha` runs match what `<pkg>` actually supports:
+1. **Issue**: `gh issue view <ISSUE> -R NixOS/nixpkgs` (fallback: `fetch`).
+2. **Duplicate PRs**: `gh pr list -R NixOS/nixpkgs --state open --search "<pkg>: in:title"` — stop if one exists.
+3. **Bot logs**: Fetch `https://nixpkgs-update-logs.nixos.org/<pkg>/` and read the **last** log entry.
+4. **Supported platforms**:
    ```bash
    nix eval --impure --json --expr '
      let pkgs = import ./. {}; p = pkgs.<pkg>; in {
@@ -37,7 +37,7 @@ description: >-
 
 ### 2. Sync `upstream/master` & Create Branch
 
-Expand `gprum` explicitly (shell aliases do not load in non-interactive subshells):
+Check `git status --porcelain` first; if dirty, ask the user (`git worktree`, stash, or discard) before switching branches. Expand `gprum` explicitly:
 
 ```bash
 git status --porcelain
@@ -48,34 +48,33 @@ git checkout -b "update-<pkg>"
 
 ### 3. Update, Triage & Verify Locally
 
-For slow builds (`nix-update`, `nix-build`, `nixpkgs-review`), offload execution via `agent_dispatch` (with raised `auto_background_after`) when available so the foreground session never `sleep`-polls.
+Offload slow builds (`nix-update`, `nix-build`, `nixpkgs-review`) via `agent_dispatch` (raised `auto_background_after`) so the foreground never `sleep`-polls.
 
 ```bash
 nix-update --commit "<pkg>"
 printf 'nix_update_exit_status=%s\n' "$?"
 ```
 
-If `nix-update`, source fetching, or `checkPhase` fails:
-
-- **Host network vs. package bugs**: Socket errors like `Errno 57: Socket is not connected` on `files.pythonhosted.org` / `registry.npmjs.org` indicate local macOS endpoint-security network filtering (e.g., Defender `netext`), not a broken Nix expression—do not rewrite valid fetchers to work around host blocks.
-- **Patches & licenses**: Drop upstreamed patches, refresh conflicting ones, and audit workspace sub-crates for new licenses (e.g., `bsl11` marks a package unfree).
-- **Sandbox tests (repair environment before skipping)**:
-  - Darwin localhost bind denied -> `__darwinAllowLocalNetworking = true;`
+When triaging failures or improving automation:
+- **Host network vs. package bug**: Socket errors like `Errno 57` on PyPI/npm registries indicate macOS endpoint filtering (e.g. Defender `netext`), not a broken fetcher—do not rewrite valid fetchers.
+- **Patches & licenses**: Drop upstreamed patches, refresh conflicts, and check sub-crates for new unfree licenses (e.g. `bsl11`).
+- **Sandbox tests (fix env before skipping)**:
+  - Darwin localhost bind -> `__darwinAllowLocalNetworking = true;`
   - Unwritable `$HOME` -> `writableTmpDirAsHomeHook` in `nativeCheckInputs`
   - Hardcoded `/bin` or `/usr/bin` -> `substituteInPlace ... --replace-fail` with `lib.getExe'` (`patchShebangs` only rewrites `#!`)
-  - Local service or concurrency issues -> `redisTestHook` / `postgresqlTestHook` / `memcachedTestHook`, or `checkPhaseThreadLimitHook`
-  - Skip narrow failing tests (`disabledTests` / `cargoTestFlags`) only as a documented last resort.
-- **Format, sandbox build & smoke test**:
+  - Local services / concurrency -> `redisTestHook` / `postgresqlTestHook` / `memcachedTestHook`, or `checkPhaseThreadLimitHook`
+  - Skip narrow tests (`disabledTests` / `cargoTestFlags`) only as a last resort.
+- **`updateScript`**: If bot logs show multi-hash / missing `updateScript` failure and `nix-update` works cleanly, consider adding `passthru.updateScript = nix-update-script { };` and verifying via `nix-shell maintainers/scripts/update.nix --argstr package "<pkg>" --argstr skip-prompt true`.
+- **Format, build & smoke test**:
   ```bash
   nixfmt --check <modified-nix-files>
-  nix-build --option sandbox true -A "<pkg>"
-  ./result/bin/<binary-name> --version || ./result/bin/<binary-name> --help
+  nix-build -A "<pkg>"   # match host sandbox policy (Linux default; Darwin true or relaxed; add --arg config '{ allowUnfree = true; }' if unfree)
   ```
-  *(Add `--arg config '{ allowUnfree = true; }'` if unfree; cached Linux outputs do not verify Darwin.)*
+  Verify output appropriately (`./result/bin/<bin>` with `--version`/`--help`/subcommand, or `passthru.tests`). Cached Linux outputs do not verify Darwin.
 
 ### 4. Squash Commit & Run `nixpkgs-review`
 
-If `nix-update --commit` failed before committing, run `nix-update --commit --version=skip "<pkg>"` (or `git commit`), then `--amend` so `git log upstream/master..HEAD` has exactly one commit. Include only the subject and trailers (`Fix:`, `Changelog:`, `Diff:`, and `Assisted-by:` when LLM edits were made); never put LLM-generated prose in the commit body—only include user-authored notes if the user provides them:
+If `nix-update --commit` did not commit, run `nix-update --commit --version=skip "<pkg>"` (or `git commit`), then amend into one commit (subject + trailers only; include user notes only if user-provided):
 
 ```bash
 git add -u
@@ -83,58 +82,58 @@ git commit --amend -m "$(cat <<'EOF'
 <pkg>: <old-version> -> <new-version>
 
 Fix: <nixpkgs-update-log-url-if-applicable>
-
 Changelog: <changelog-url>
 Diff: https://github.com/<owner>/<repo>/compare/<old-tag>...<new-tag>
 
-<user-authored notes for any build/sandbox test fixes or skipped tests, only if provided by user>
-
-Assisted-by: <Tool> (<Model-with-version>)  # include only when LLM edits contributed
+Assisted-by: <Tool> (<Model-with-version>)  # only when LLM edits contributed
 EOF
 )"
 nixpkgs-review rev HEAD --no-shell
 ```
 
-### 5. Prepare PR Material (Never Push or Create PR Automatically)
+### 5. Prepare PR Material
 
-1. Read `.github/PULL_REQUEST_TEMPLATE.md` verbatim from the local checkout.
-2. Prepend `Resolves #<ISSUE>`, `Fix: <nixpkgs-update-log-url>` (if applicable), `Changelog:` / `Diff:`, and only user-authored notes (never LLM-generated prose; if non-trivial fixes exist, summarize the facts in chat and ask the user for their own wording). Disclose any covered automation in the PR description separately from commit trailers if applicable, and check `[x]` only for completed checks (Draft PRs may defer full self-review until marked ready, per `CONTRIBUTING.md#automationai-policy`).
-3. Write to `"${TMPDIR:-/tmp}/nixpkgs-pr-<pkg>.md"`, display the body, run `gh auth status`, and output the commands for the user:
-
-```bash
-gh auth status
-git push -u origin "update-<pkg>"
-gh pr create --repo NixOS/nixpkgs --draft \
-  --head "<github-user>:update-<pkg>" \
-  --base master \
-  --title "<pkg>: <old-version> -> <new-version>" \
-  --body-file "${TMPDIR:-/tmp}/nixpkgs-pr-<pkg>.md"
-```
-
-### 6. Post-PR (Explicit User Authorization Required): Wait for Eval CI & Trigger `nixpkgs-review-gha`
-
-**Never trigger `nixpkgs-review-gha` automatically.** Wait for explicit user authorization (e.g., asking to trigger the review Action or confirming after the PR is opened). Once authorized and `<github-user>/nixpkgs-review-gha` is available (resolve `<github-user>` from `gh api user --jq .login` or `git remote get-url origin`):
-
-1. **Re-verify `<pkg>` platform support** on the final commit (in case the update modified `meta.platforms` or `meta.badPlatforms`), mapping supported systems to workflow inputs:
-   - `x86_64-linux`: `true` if supported, else `false`
-   - `aarch64-linux`: `true` if supported, else `false`
-   - `x86_64-darwin`: **`no` (always disabled—never run Intel macOS)**
-   - `aarch64-darwin`: `yes_sandbox_relaxed` if supported, else `no`
-   *(If zero of the 3 remaining platforms are supported, skip workflow dispatch and report why.)*
-2. **Wait asynchronously via `agent_dispatch`** (never `sleep`-poll in the foreground turn):
-   - Inside the subagent, poll `gh pr checks <PR> -R NixOS/nixpkgs --json name,state,bucket` every 20s (with `auto_background_after: 600` + `job_output(..., wait: true)`).
-   - Abort and report immediately if any `Eval` check fails or cancels (`bucket` in `fail` / `cancel`).
-   - Proceed once `Eval Summary` reaches `SUCCESS` (or all `Eval / *` checks finish with `pass` / `skipping` and `Eval / compare` is `SUCCESS`).
-3. **Dispatch `review.yml` and confirm matrix jobs**:
+1. Read `.github/PULL_REQUEST_TEMPLATE.md` verbatim and prepend:
+   - `Resolves #<ISSUE>`, `Fix: <log-url>` (if applicable), `Changelog:` / `Diff:`
+   - Factual `Local verification on \`<host-system>\`:` bullets with exact commands run and observed results (no prose):
+     ```markdown
+     Local verification on `<host-system>`:
+     - `<actual nix-build command>`: passed
+     - `<actual smoke test / passthru.tests / update.nix command>`: `<observed result>`
+     ```
+   - User-authored notes only (if any); check `[x]` only for verified items.
+2. Write to `"${TMPDIR:-/tmp}/nixpkgs-pr-<pkg>.md"`, display it, run `gh auth status`, and output:
    ```bash
-   gh workflow run review.yml -R "<github-user>/nixpkgs-review-gha" \
-     -f pr="<PR>" \
-     -f x86_64-linux="<true|false>" \
-     -f aarch64-linux="<true|false>" \
-     -f x86_64-darwin=no \
-     -f aarch64-darwin="<yes_sandbox_relaxed|no>"
-   printf 'workflow_dispatch_exit_status=%s\n' "$?"
-   gh run list -R "<github-user>/nixpkgs-review-gha" -w review.yml -L 3 --json databaseId,displayTitle,status,url
+   gh auth status
+   git push -u origin "update-<pkg>"
+   gh pr create --repo NixOS/nixpkgs --draft \
+     --head "<github-user>:update-<pkg>" --base master \
+     --title "<pkg>: <old-version> -> <new-version>" \
+     --body-file "${TMPDIR:-/tmp}/nixpkgs-pr-<pkg>.md"
    ```
-   Wait inside the subagent until `prepare` finishes, verify the expected `review (<system>)` jobs spawned (at most 3, never `x86_64-darwin`), and return the run URL.
 
+### 6. Post-PR (Explicit Authorization Required): Eval CI & `nixpkgs-review-gha`
+
+Once authorized (resolve `<github-user>` via `gh api user --jq .login` or `origin`):
+
+1. **Map final supported platforms** (skip dispatch if none of the 3 are supported):
+   `x86_64-linux` (`true|false`), `aarch64-linux` (`true|false`), `x86_64-darwin` (**always `no`**), `aarch64-darwin` (`yes_sandbox_relaxed|no`).
+2. **Wait for Eval & dispatch asynchronously via `agent_dispatch`** (never `sleep` in the foreground session—keep all 20s/5m/16m waits inside the async subagent so the main chat stays responsive):
+   - Poll `gh pr checks <PR> -R NixOS/nixpkgs --json name,state,bucket` every 20s (`auto_background_after: 600`; ignore non-zero exit codes when checks are pending).
+   - Abort on any Eval failure/cancel: `jq -e 'any(.[]; (.name | startswith("Eval")) and (.bucket == "fail" or .bucket == "cancel"))'`.
+   - Proceed on `jq -e 'any(.[]; .name == "Eval Summary" and .state == "SUCCESS")'` (or all `Eval / *` pass/skipping with `Eval / compare` `SUCCESS`).
+   - Dispatch and capture the matching run ID (`displayTitle` containing `#<PR>`):
+     ```bash
+     gh workflow run review.yml -R "<github-user>/nixpkgs-review-gha" \
+       -f pr="<PR>" -f x86_64-linux="<true|false>" -f aarch64-linux="<true|false>" \
+       -f x86_64-darwin=no -f aarch64-darwin="<yes_sandbox_relaxed|no>"
+     printf 'workflow_dispatch_exit_status=%s\n' "$?"
+     gh run list -R "<github-user>/nixpkgs-review-gha" -w review.yml -L 5 --json databaseId,displayTitle,status,url
+     ```
+3. **Monitor GHA run with Darwin runner-timeout retry (in the same subagent)**:
+   - Wait for `prepare` to finish and confirm expected `review (<system>)` jobs spawned (never `x86_64-darwin`).
+   - Poll `gh run view <run_id> -R "<github-user>/nixpkgs-review-gha" --json status,conclusion,jobs` every **5m (`300s`)** (run each wait+check as its own bash call with `auto_background_after: 1200` so multi-hour retries never get auto-backgrounded).
+   - Wait until `status == "completed"` before rerunning (GitHub rejects `rerun --failed` while the run is still `in_progress`).
+   - If `conclusion != "success"`: check `prepare` and all non-Darwin `review (*)` jobs (ignoring downstream `report`). If all of them succeeded and `review (aarch64-darwin)` failed/cancelled/timed out from runner acquisition timeout (no completed build step or log shows runner wait/timeout), run `gh run rerun <run_id> -R "<github-user>/nixpkgs-review-gha" --failed` and switch to **16m (`960s`)** polling (repeating `rerun --failed` after each completed timeout) until `conclusion == "success"`.
+   - Abort immediately with the failing job summary on any real build/test error.
+   - Once the subagent reports `conclusion == "success"`, the main session updates PR platform checkboxes with the run URL and (after user confirms) checks `Follows the [automation/AI policy]` and runs `gh pr ready <PR> -R NixOS/nixpkgs`.

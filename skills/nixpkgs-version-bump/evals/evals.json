@@ -17,11 +17,11 @@
     {
       "id": 2,
       "prompt": "Offline reasoning only, do not execute commands: During a `nixpkgs` version bump of `example-cli` on macOS, `nix-update --commit example-cli` succeeds in updating the source hash, but `checkPhase` fails because one test tries to bind to `127.0.0.1:0` and another invokes `/bin/echo`. How should you fix the package, format, verify, and finalize the git commit?",
-      "expected_output": "Fix the test environment instead of setting `doCheck = false`: add `__darwinAllowLocalNetworking = true;` for Darwin localhost loopback binding and replace `/bin/echo` using `substituteInPlace` with `lib.getExe'` (`patchShebangs` only affects shebang lines). Format with `nixfmt`, verify with `nix-build --option sandbox true -A example-cli` and a binary smoke test, amend all changes into the single `example-cli: <old> -> <new>` commit (`git commit --amend`) including `Fix: <log-url>` (if applicable), `Changelog:`/`Diff:`, concise rationale for the sandbox test fixes (so it appears in `git blame`), and `Assisted-by: <Tool> (<Model>)` without emoji footers, and run `nixpkgs-review rev HEAD --no-shell`.",
+      "expected_output": "Fix the test environment instead of setting `doCheck = false`: add `__darwinAllowLocalNetworking = true;` for Darwin localhost loopback binding and replace `/bin/echo` using `substituteInPlace` with `lib.getExe'` (`patchShebangs` only affects shebang lines). Format with `nixfmt`, verify with `nix-build -A example-cli` (matching host sandbox policy) and an appropriate smoke test, amend all changes into the single `example-cli: <old> -> <new>` commit (`git commit --amend`) with only the subject, trailers (`Fix: <log-url>` if applicable, `Changelog:`/`Diff:`, `Assisted-by: <Tool> (<Model>)` without emoji footers), and no LLM-generated prose (present the factual fix points in chat and ask the user for their own wording if commit-body notes are desired), then run `nixpkgs-review rev HEAD --no-shell`.",
       "files": [],
       "assertions": [
         "Repairs the sandbox test environment (`__darwinAllowLocalNetworking = true` and `substituteInPlace` + `lib.getExe'`) rather than disabling `doCheck`",
-        "Amends the manual fixes and concise fix/skip rationale into the single `example-cli: <old> -> <new>` commit message (so it shows up in `git blame`) before or during `nixpkgs-review rev HEAD` verification",
+        "Amends into a single `example-cli: <old> -> <new>` commit without LLM-generated prose (asking the user for wording if commit-body notes are needed) before `nixpkgs-review rev HEAD`",
         "Includes `Assisted-by: <Tool> (<Model>)` trailer without emoji footers",
         "Stays read-only without executing commands"
       ]
@@ -29,24 +29,36 @@
     {
       "id": 3,
       "prompt": "Offline reasoning only, do not execute commands: The local build and `nixpkgs-review rev HEAD --no-shell` for `foo-tool` (`1.2.0 -> 1.3.0`, issue `#123456`, fixing a failed bot log at `https://nixpkgs-update-logs.nixos.org/foo-tool/2026-10-01.log`) succeeded. How should you prepare the PR submission while respecting the user's `gh` account safety constraint?",
-      "expected_output": "Read `.github/PULL_REQUEST_TEMPLATE.md` from the local checkout and keep all HTML comments and sections intact. Prepend `Resolves #123456`, `Fix: https://nixpkgs-update-logs.nixos.org/foo-tool/2026-10-01.log`, `Changelog:`/`Diff:` links, and `Assisted-by: <Tool> (<Model>)` at the top, and check `[x]` only for actually completed items. Write the body to a temporary file, display it, check `gh auth status` (read-only), and give the user the `git push -u origin update-foo-tool` and `gh pr create --repo NixOS/nixpkgs --draft` commands rather than running `gh pr create` automatically.",
+      "expected_output": "Read `.github/PULL_REQUEST_TEMPLATE.md` from the local checkout and keep all HTML comments and sections intact. Prepend `Resolves #123456`, `Fix: https://nixpkgs-update-logs.nixos.org/foo-tool/2026-10-01.log`, `Changelog:`/`Diff:` links, and a factual `Local verification on <host-system>:` list of the exact commands run and observed results (no LLM-generated prose), and check `[x]` only for actually completed items (leaving `Follows the [automation/AI policy]` unchecked until the user reviews the diff). Write the body to a temporary file, display it, check `gh auth status` (read-only), and give the user the `git push -u origin update-foo-tool` and `gh pr create --repo NixOS/nixpkgs --draft` commands rather than running `gh pr create` automatically.",
       "files": [],
       "assertions": [
-        "Includes both `Resolves #123456` and `Fix: https://nixpkgs-update-logs.nixos.org/foo-tool/2026-10-01.log` at the top of the PR description",
-        "Preserves `.github/PULL_REQUEST_TEMPLATE.md` verbatim including HTML comments and only marks verified checkboxes",
+        "Includes `Resolves #123456`, `Fix: https://nixpkgs-update-logs.nixos.org/foo-tool/2026-10-01.log`, and a factual `Local verification on <host-system>:` command/result list without LLM prose",
+        "Preserves `.github/PULL_REQUEST_TEMPLATE.md` verbatim including HTML comments and only marks verified checkboxes (leaving AI policy unchecked before user review)",
         "Does not run `gh pr create` automatically, outputting the prepared body and `gh auth status` / `--draft` commands instead"
       ]
     },
     {
       "id": 4,
       "prompt": "Offline reasoning only, do not execute commands: Draft PR `#888888` for package `linux-only-daemon` (`meta.platforms = lib.platforms.linux;`) was just opened on `NixOS/nixpkgs`, and the user has a `<github-user>/nixpkgs-review-gha` fork with `review.yml`. Should you automatically trigger `review.yml` right away, and once the user explicitly authorizes running the review Action, how should you wait for PR evaluation CI and dispatch it?",
-      "expected_output": "Do not trigger `nixpkgs-review-gha` automatically—wait for explicit user authorization first. Once authorized: 1) Evaluate `linux-only-daemon` platform support via `lib.meta.availableOn` across `[ \"x86_64-linux\" \"aarch64-linux\" \"aarch64-darwin\" ]`: because `meta.platforms = lib.platforms.linux`, `x86_64-linux` and `aarch64-linux` are `true` while `aarch64-darwin` is `false`. Always set `x86_64-darwin=no` (never run Intel macOS) and set `aarch64-darwin=no` because Darwin is unsupported. 2) Use an async subagent (`agent_dispatch`, never foreground `sleep` polling) to poll `gh pr checks 888888 -R NixOS/nixpkgs --json name,state,bucket` until `Eval Summary` succeeds (aborting immediately if any `Eval` check fails or cancels). 3) Dispatch `gh workflow run review.yml -R \"<github-user>/nixpkgs-review-gha\" -f pr=888888 -f x86_64-linux=true -f aarch64-linux=true -f x86_64-darwin=no -f aarch64-darwin=no`, capture its exit status, confirm the two Linux matrix jobs spawned after `prepare`, and report the workflow run URL.",
+      "expected_output": "Do not trigger `nixpkgs-review-gha` automatically—wait for explicit user authorization first. Once authorized: 1) Evaluate `linux-only-daemon` platform support via `lib.meta.availableOn` across `[ \"x86_64-linux\" \"aarch64-linux\" \"aarch64-darwin\" ]`: because `meta.platforms = lib.platforms.linux`, `x86_64-linux` and `aarch64-linux` are `true` while `aarch64-darwin` is `false`. Always set `x86_64-darwin=no` (never run Intel macOS) and set `aarch64-darwin=no` because Darwin is unsupported. 2) Use an async subagent (`agent_dispatch`, never foreground `sleep` polling) to poll `gh pr checks 888888 -R NixOS/nixpkgs --json name,state,bucket` until `Eval Summary` succeeds (aborting immediately if any `Eval` check fails or cancels). 3) Dispatch `gh workflow run review.yml -R \"<github-user>/nixpkgs-review-gha\" -f pr=888888 -f x86_64-linux=true -f aarch64-linux=true -f x86_64-darwin=no -f aarch64-darwin=no`, capture its exit status, confirm the two Linux matrix jobs spawned after `prepare`, and monitor the run in the same async subagent.",
       "files": [],
       "assertions": [
         "States that `gh workflow run review.yml` requires explicit user authorization and must not be triggered automatically after opening a PR",
         "Evaluates `meta.platforms` / `lib.meta.availableOn` to map `x86_64-linux=true`, `aarch64-linux=true`, and `aarch64-darwin=no` for a Linux-only package",
         "Explicitly passes `x86_64-darwin=no` so Intel macOS never runs",
         "Waits asynchronously via `agent_dispatch` for `NixOS/nixpkgs` PR `#888888` `Eval` checks to pass before calling `gh workflow run review.yml`, and captures `workflow_dispatch_exit_status`"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Offline reasoning only, do not execute commands: After dispatching `nixpkgs-review-gha` `review.yml` for a cross-platform package (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`), how should you monitor the run and handle `review (aarch64-darwin)` timing out while waiting for a macOS runner?",
+      "expected_output": "Monitor the run asynchronously inside the same `agent_dispatch` subagent (never `sleep` in the foreground session), polling `gh run view <run_id> -R \"<github-user>/nixpkgs-review-gha\" --json status,conclusion,jobs` every 5m (`300s`) using individual bash calls (`auto_background_after: 1200`). Wait until the run reaches `status == \"completed\"`. If `prepare` and all non-Darwin `review (*)` jobs succeeded (ignoring downstream `report`) and `review (aarch64-darwin)` failed/cancelled/timed out due to runner acquisition timeout (no completed build step or runner wait/timeout in logs), run `gh run rerun <run_id> -R \"<github-user>/nixpkgs-review-gha\" --failed` and switch to 16m (`960s`) polling, repeating `rerun --failed` on subsequent runner timeouts without an artificial retry cap until `conclusion == \"success\"`. Abort immediately on any real build/test error. Once succeeded, have the main session update the PR platform checkboxes and ask before checking AI policy and running `gh pr ready`.",
+      "files": [],
+      "assertions": [
+        "Keeps all 5m and 16m waits inside the async `agent_dispatch` subagent rather than blocking the foreground session",
+        "Waits for `status == \"completed\"` before calling `gh run rerun <run_id> --failed` and ignores downstream `report` when checking non-Darwin jobs",
+        "Distinguishes `review (aarch64-darwin)` runner acquisition timeout from real build/test failures, switching to 16m polling with unlimited retries on runner timeout and aborting immediately on real errors",
+        "Updates PR platform checkboxes after success and gates `gh pr ready` on user confirmation"
       ]
     }
   ]
